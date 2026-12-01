@@ -22,7 +22,7 @@
 
   // ---- Constants ----
 
-  const VERSION = 28;
+  const VERSION = 29;
   const MASTER_KEY_SERVICE = "com.pickle.client.secure.master-key";
   const LEDGER_SERVICE = "com.pickle.client.secure.ledger";
   const LEDGER_STORE_KEY = "ledger";
@@ -2331,8 +2331,8 @@
    *  and the account has no registered key, its public key is registered. When the account query
    *  fails nothing is published and the failure is thrown. */
   async function judgeKey() {
-    const masterKey = readMasterKey();
     const registered = await registeredKeyId();
+    const masterKey = readMasterKey();
     if (masterKey === null) return publishKey(registered === null ? "absent" : "waiting", null);
     const keys = deriveKeys(masterKey);
     let keyState = registered === null || registered === keys.keyId ? "present" : "mismatch";
