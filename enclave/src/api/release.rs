@@ -62,7 +62,7 @@ async fn run(node: &Node, request: Request) -> Result<Response, ApiError> {
     node.ensure_open()?;
     let account = node.account(user_id).ok_or(ProtocolError::GrantRequired)?;
     log_store::admit(node, user_id, &account).await?;
-    let (selected, entry, seq) = {
+    let (selected, entry, seq, first_entry) = {
         let mut account = lock(&account);
         node.ensure_open()?;
         let now_ms = node.now_ms();
@@ -75,7 +75,7 @@ async fn run(node: &Node, request: Request) -> Result<Response, ApiError> {
             events::secret_released(&record.id, selected.kind().as_str(), field, origin, context)
         };
         // The entry raises the end of the chain before the value leaves the node.
-        let entry = node.append_entry(
+        let (entry, first_entry) = node.append_entry(
             &mut account,
             user_id,
             &grant.key_id,
@@ -83,8 +83,11 @@ async fn run(node: &Node, request: Request) -> Result<Response, ApiError> {
             now_ms,
             &event,
         )?;
-        (selected, entry, account.head.seq)
+        (selected, entry, account.head.seq, first_entry)
     };
+    if first_entry {
+        node.note_chain(user_id);
+    }
     // The value leaves only after the log store confirmed the entry.
     log_store::confirm(node, user_id, &account, &[seq]).await?;
     Ok(json_ok(&Released {

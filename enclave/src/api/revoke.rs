@@ -37,7 +37,7 @@ async fn run(node: &Node, request: Request) -> Result<Response, ApiError> {
     let config = node.operator_config()?;
     let account = node.account(user_id).ok_or(ProtocolError::GrantRequired)?;
     log_store::admit(node, user_id, &account).await?;
-    let (entry, seq, call) = {
+    let (entry, seq, call, first_entry) = {
         let mut account = lock(&account);
         node.ensure_open()?;
         let now_ms = node.now_ms();
@@ -72,7 +72,7 @@ async fn run(node: &Node, request: Request) -> Result<Response, ApiError> {
             )),
             _ => None,
         };
-        let entry = node.append_entry(
+        let (entry, first_entry) = node.append_entry(
             &mut account,
             user_id,
             &grant.key_id,
@@ -80,8 +80,11 @@ async fn run(node: &Node, request: Request) -> Result<Response, ApiError> {
             now_ms,
             &events::connection_removed(&record.id, &record.provider, call.is_some()),
         )?;
-        (entry, account.head.seq, call)
+        (entry, account.head.seq, call, first_entry)
     };
+    if first_entry {
+        node.note_chain(user_id);
+    }
 
     // The revocation address is called only after the log store confirmed the entry.
     log_store::confirm(node, user_id, &account, &[seq]).await?;
