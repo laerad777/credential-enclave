@@ -214,7 +214,7 @@ async fn run_complete(node: &Node, request: Request) -> Result<Response, ApiErro
     let id = node.random_public::<16>()?;
     let nonce = node.random_public::<12>()?;
     // The record and its entry are created under the account lock.
-    let (record, entry, seq) = {
+    let (record, entry, seq, first_entry) = {
         let mut account = lock(&account);
         node.ensure_open()?;
         let grant = account.active(now_ms)?;
@@ -222,7 +222,7 @@ async fn run_complete(node: &Node, request: Request) -> Result<Response, ApiErro
             return Err(ProtocolError::KeyMismatch.into());
         }
         let record = plaintext.seal(&grant, &id, &nonce, user_id, &pending.provider);
-        let entry = node.append_entry(
+        let (entry, first_entry) = node.append_entry(
             &mut account,
             user_id,
             &grant.key_id,
@@ -230,8 +230,11 @@ async fn run_complete(node: &Node, request: Request) -> Result<Response, ApiErro
             now_ms,
             &events::connection_created(&record.id, &pending.provider, public.scope(definition)),
         )?;
-        (record, entry, account.head.seq)
+        (record, entry, account.head.seq, first_entry)
     };
+    if first_entry {
+        node.note_chain(user_id);
+    }
     // The record leaves only after the log store confirmed the entry. When it does not, the
     // record is dropped here and the tokens with it: the connection is started again.
     log_store::confirm(node, user_id, &account, &[seq]).await?;

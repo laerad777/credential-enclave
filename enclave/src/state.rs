@@ -204,6 +204,17 @@ pub fn refresh_key(record: &Record) -> [u8; 32] {
     Sha256::digest(record.ct.as_bytes()).into()
 }
 
+/// One account in the map: its lock, and whether its chain has an entry.
+///
+/// The flag is not under the lock. A listing reads it while it holds the map lock, and the
+/// call that appended the first entry stores it after it has dropped the account lock
+/// ([`Node::note_chain`]). Taking the account lock under the map lock waits forever against
+/// that call.
+struct AccountSlot {
+    account: Arc<Mutex<Account>>,
+    chain: Arc<AtomicBool>,
+}
+
 /// The state of one account on this node.
 pub struct Account {
     pub grant: GrantState,
@@ -523,7 +534,9 @@ pub struct Node {
     /// issues and the revoke commands it accepts. It says which of the two came first.
     serials: AtomicU64,
     /// `user_id` to account state. Each account has its own lock.
-    accounts: RwLock<HashMap<String, Arc<Mutex<Account>>>>,
+    /// Account lock, and whether that account has a chain. The flag sits beside the lock so
+    /// a listing can read it without taking the account lock (see `accounts_with_chain`).
+    accounts: RwLock<HashMap<String, AccountSlot>>,
     /// `node_state` to the authorization in progress. Removed after 600 seconds or on use.
     pending: Mutex<Expiring<String, PendingAuth>>,
     /// The number of accounts that have a chain.
@@ -657,7 +670,7 @@ impl Node {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .get(user_id)
-            .cloned()
+            .map(|slot| slot.account.clone())
     }
 
     /// The state of an account, created when it has none.
@@ -669,19 +682,29 @@ impl Node {
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .entry(user_id.to_string())
-            .or_insert_with(|| Arc::new(Mutex::new(Account::new())))
+            .or_insert_with(|| AccountSlot {
+                account: Arc::new(Mutex::new(Account::new())),
+                chain: Arc::new(AtomicBool::new(false)),
+            })
+            .account
             .clone()
     }
 
     /// The accounts that have a chain, sorted by `user_id`.
+    ///
+    /// The chain flag is read without the account lock, and the map lock is not held across
+    /// that read of another lock. A caller that already holds an account lock (a grant, a
+    /// revoke, an import) runs at the same time as `close/heads`, which locks each account
+    /// after this listing. Taking an account lock here waits forever against that caller: the
+    /// account lock is the outer lock everywhere else.
     pub fn accounts_with_chain(&self) -> Vec<(String, Arc<Mutex<Account>>)> {
         let mut accounts: Vec<(String, Arc<Mutex<Account>>)> = self
             .accounts
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .filter(|(_, account)| lock(account).head.seq > 0)
-            .map(|(user_id, account)| (user_id.clone(), account.clone()))
+            .filter(|(_, slot)| slot.chain.load(Ordering::SeqCst))
+            .map(|(user_id, slot)| (user_id.clone(), slot.account.clone()))
             .collect();
         accounts.sort_by(|left, right| left.0.cmp(&right.0));
         accounts
@@ -696,7 +719,7 @@ impl Node {
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .filter(|(user_id, _)| after.is_empty() || user_id.as_str() > after)
-            .map(|(user_id, account)| (user_id.clone(), account.clone()))
+            .map(|(user_id, slot)| (user_id.clone(), slot.account.clone()))
             .collect();
         accounts.sort_by(|left, right| left.0.cmp(&right.0));
         accounts
@@ -714,14 +737,15 @@ impl Node {
     }
 
     /// The number of accounts that have a pending entry: an entry the log store has not
-    /// confirmed and no call writes at this moment.
+    /// confirmed and no call writes at this moment. Handles are copied out before any account
+    /// lock is taken: the map lock and an account lock are never held together.
     pub fn pending_count(&self) -> usize {
         let accounts: Vec<Arc<Mutex<Account>>> = self
             .accounts
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
-            .cloned()
+            .map(|slot| slot.account.clone())
             .collect();
         accounts
             .iter()
@@ -730,14 +754,15 @@ impl Node {
     }
 
     /// The number of accounts that have a grant within its time. Reading the state of an
-    /// account ends a grant whose time passed.
+    /// account ends a grant whose time passed. Handles are copied out before any account lock
+    /// is taken.
     pub fn grant_count(&self) -> usize {
         let accounts: Vec<Arc<Mutex<Account>>> = self
             .accounts
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
-            .cloned()
+            .map(|slot| slot.account.clone())
             .collect();
         let now_ms = self.now_ms();
         accounts
@@ -806,7 +831,7 @@ impl Node {
         log_pk: &[u8; 32],
         time_ms: u64,
         event: &serde_json::Value,
-    ) -> Result<Signed, ApiError> {
+    ) -> Result<(Signed, bool), ApiError> {
         let seed = self.random_secret::<32>()?;
         Ok(self.append_entry_seeded(account, user_id, key_id, log_pk, time_ms, event, &seed))
     }
@@ -828,7 +853,7 @@ impl Node {
         time_ms: u64,
         event: &serde_json::Value,
         seed: &Secret<[u8; 32]>,
-    ) -> Signed {
+    ) -> (Signed, bool) {
         let time_ms = time_ms.max(account.last_entry_ms);
         account.last_entry_ms = time_ms;
         let (signed, head) = log::append(
@@ -841,7 +866,8 @@ impl Node {
             event,
             seed,
         );
-        if account.head.seq == 0 {
+        let first = account.head.seq == 0;
+        if first {
             self.chains.fetch_add(1, Ordering::SeqCst);
         }
         account.head = head;
@@ -857,7 +883,21 @@ impl Node {
                 writing: true,
             });
         }
-        signed
+        (signed, first)
+    }
+
+    /// Records that `user_id` has a chain. The caller holds no account lock: this takes the
+    /// map lock, and an account lock is never taken under it. A listing reads the flag
+    /// instead of the account.
+    pub fn note_chain(&self, user_id: &str) {
+        if let Some(slot) = self
+            .accounts
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(user_id)
+        {
+            slot.chain.store(true, Ordering::SeqCst);
+        }
     }
 }
 

@@ -37,7 +37,7 @@ async fn run(node: &Node, request: Request) -> Result<Response, ApiError> {
     let account = node.account(user_id).ok_or(ProtocolError::GrantRequired)?;
     log_store::admit(node, user_id, &account).await?;
     let replay_key = refresh_key(&record);
-    let (grant, old, entry, seq, definition, credentials) = {
+    let (grant, old, entry, seq, definition, credentials, first_entry) = {
         let mut account = lock(&account);
         node.ensure_open()?;
         let now_ms = node.now_ms();
@@ -63,7 +63,7 @@ async fn run(node: &Node, request: Request) -> Result<Response, ApiError> {
                 "the record holds no refresh token",
             ));
         }
-        let entry = node.append_entry(
+        let (entry, first_entry) = node.append_entry(
             &mut account,
             user_id,
             &grant.key_id,
@@ -71,8 +71,19 @@ async fn run(node: &Node, request: Request) -> Result<Response, ApiError> {
             now_ms,
             &events::credential_refreshed(&record.id, &record.provider),
         )?;
-        (grant, old, entry, account.head.seq, definition, credentials)
+        (
+            grant,
+            old,
+            entry,
+            account.head.seq,
+            definition,
+            credentials,
+            first_entry,
+        )
     };
+    if first_entry {
+        node.note_chain(user_id);
+    }
 
     // The token address is called only after the log store confirmed the entry. The provider
     // call runs outside the account lock.

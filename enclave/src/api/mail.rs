@@ -177,7 +177,7 @@ async fn run(node: &Node, request: Request, operation: &str) -> Result<Response,
     }
     let account = node.account(user).ok_or(ProtocolError::GrantRequired)?;
     log_store::admit(node, user, &account).await?;
-    let (credentials, entry, seq, sign_pk, key_id) = {
+    let (credentials, entry, seq, sign_pk, key_id, first_entry) = {
         let mut account = lock(&account);
         node.ensure_open()?;
         let grant = account.active(node.now_ms())?;
@@ -193,7 +193,7 @@ async fn run(node: &Node, request: Request, operation: &str) -> Result<Response,
             "operation": operation, "request": params, "body_bytes": payload.len(),
             "body_sha256": b64u(&Sha256::digest(&payload)), "context": context,
         });
-        let entry = node.append_entry(
+        let (entry, first_entry) = node.append_entry(
             &mut account,
             user,
             &grant.key_id,
@@ -207,8 +207,12 @@ async fn run(node: &Node, request: Request, operation: &str) -> Result<Response,
             account.head.seq,
             grant.sign_pk,
             grant.key_id,
+            first_entry,
         )
     };
+    if first_entry {
+        node.note_chain(user);
+    }
     log_store::confirm(node, user, &account, &[seq]).await?;
     let outcome = match operation {
         "verify" => credentials.verify(node).await.map(|()| {
