@@ -1,6 +1,8 @@
 # Every hour: every entry of the public transparency log that the release key signed must be the
-# statement of a release of this repository (an enclave release v* or a secure-program-v* release).
-# An entry that is not, or a log that cannot be read, opens an issue.
+# statement of a release of the repository that publishes the releases (an enclave release v* or a
+# secure-program-v* release). An entry that is not, or a log or a statement that cannot be read,
+# fails the job and writes the report to the summary. The issue of the finding is opened or updated
+# when the repository has issues.
 name: secure-program-monitor
 on:
   schedule:
@@ -26,13 +28,29 @@ jobs:
       - name: Compare the entries of the release key with the releases of this repository
         id: compare
         run: python3 secure-program/monitor.py --repository "$GITHUB_REPOSITORY" --report report.md
-      - name: Open or update the issue
+      - name: Report the comparison
         if: failure() && steps.compare.conclusion == 'failure'
         run: |
-          title="Transparency log: entry of the release key without a matching release"
-          number=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number')
-          if [ -z "$number" ]; then
-            gh issue create --title "$title" --body-file report.md
+          if [ -f report.md ]; then
+            cat report.md >> "$GITHUB_STEP_SUMMARY"
+            unknown=$(sed -n '/^## Unknown entries$/,/^## /p' report.md | grep -c '^| [0-9]' || true)
+            if [ "$unknown" -gt 0 ]; then
+              echo "::error::Transparency log monitor: $unknown entries of the release key without a matching release; the report is in the job summary."
+            else
+              echo "::error::Transparency log monitor: the comparison could not be completed; the report is in the job summary."
+            fi
           else
-            gh issue comment "$number" --body-file report.md
+            echo "The comparison wrote no report." >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::Transparency log monitor: the comparison failed and wrote no report."
+          fi
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .has_issues 2>/dev/null || echo false)" != "true" ]; then
+            echo "Issues are disabled in $GITHUB_REPOSITORY: the report is in the job summary of this run." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          title="Transparency log: entry of the release key without a matching release"
+          number=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number') || number=
+          if [ -z "$number" ]; then
+            gh issue create --title "$title" --body-file report.md || echo "::warning::The issue could not be created; the report is in the job summary."
+          else
+            gh issue comment "$number" --body-file report.md || echo "::warning::The issue could not be updated; the report is in the job summary."
           fi

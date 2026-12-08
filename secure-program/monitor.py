@@ -3,14 +3,15 @@
     python3 secure-program/monitor.py --repository OWNER/NAME --report PATH
 
 Every entry of Rekor (rekor.sigstore.dev) that the release key of the operator signed must be the
-statement of a release of this repository: an enclave release (a `v*` tag, whose statement is the
-bytes of the `measurements.json` of its GitHub release) or a secure program release (a
-`secure-program-v*` tag, whose statement is `statement.py` of that tag). The script asks the log for
-the entries of the release key, hashes the known statements, compares, and writes a Markdown report.
-The exit status is 1 when an entry is unknown or the log could not be read, otherwise 0. Standard
-library only. The structural guarantee of the apps does not rest on this monitor: an app loads a
-program only with its own verification of the entry. The monitor tells people about an entry that
-no release explains.
+statement of a release of the repository that publishes the releases: an enclave release (a `v*`
+tag, whose statement is the bytes of the `measurements.json` of its GitHub release) or a secure
+program release (a `secure-program-v*` tag, whose statement is `statement.py` of that tag). A fork
+copies the tags of a repository but not its GitHub releases, so a fork is compared with the releases
+of the repository it is a fork of. The script asks the log for the entries of the release key, hashes
+the known statements, compares, and writes a Markdown report. The exit status is 1 when an entry is
+unknown or the log or a statement could not be read, otherwise 0. Standard library only. The
+structural guarantee of the apps does not rest on this monitor: an app loads a program only with its
+own verification of the entry. The monitor tells people about an entry that no release explains.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import urllib.error
@@ -28,48 +30,101 @@ from pathlib import Path
 import statement as statement_module
 
 REKOR = "https://rekor.sigstore.dev"
+GITHUB = "https://github.com"
+GITHUB_API = "https://api.github.com"
+RAW = "https://raw.githubusercontent.com"
 RELEASE_KEY = Path(__file__).resolve().parents[1] / "enclave" / "release" / "release-key.pem"
 TIMEOUT_SECONDS = 60
 
 
-def git(*arguments: str) -> str:
-    return subprocess.run(["git", *arguments], check=True, capture_output=True, text=True).stdout.strip()
-
-
-def http(method: str, url: str, body: dict | None = None) -> bytes:
+def http(method: str, url: str, body: dict | None = None, headers: dict[str, str] | None = None) -> bytes:
     data = None if body is None else json.dumps(body).encode()
-    headers = {"Accept": "application/json"}
+    request_headers = {"Accept": "application/json", **(headers or {})}
     if data is not None:
-        headers["Content-Type"] = "application/json"
-    request = urllib.request.Request(url, data=data, headers=headers, method=method)
+        request_headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(url, data=data, headers=request_headers, method=method)
     with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
         return response.read()
 
 
-def known_statements(repository: str, report: list[str]) -> dict[str, str]:
-    """SHA-256 hex of every known statement -> the release it belongs to."""
-    known: dict[str, str] = {}
-    for tag in git("tag", "--list", "secure-program-v*").split():
-        commit = git("rev-parse", f"{tag}^{{commit}}")
-        source = subprocess.run(
-            ["git", "show", f"{tag}:{statement_module.PATH}"], check=True, capture_output=True
-        ).stdout
-        statement = statement_module.canonical_statement(
-            release=tag,
-            version=statement_module.declared_version(source),
-            sha256_hex=hashlib.sha256(source).hexdigest(),
-            git_commit=commit,
-        )
-        known[hashlib.sha256(statement).hexdigest()] = tag
-    for tag in git("tag", "--list", "v*").split():
-        url = f"https://github.com/{repository}/releases/download/{tag}/measurements.json"
+def github_headers() -> dict[str, str]:
+    """The headers of the API of GitHub: the token of the workflow when there is one, so that the
+    request is not refused for the rate of the address of the runner."""
+    headers = {"Accept": "application/vnd.github+json"}
+    token = os.environ.get("GH_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def release_repository(repository: str, report: list[str]) -> str:
+    """The repository whose GitHub releases are the record: this one, or the repository it is a fork
+    of. A fork copies the tags of a repository but not its releases, so the statements of a fork's
+    releases are the assets of the parent."""
+    current = repository
+    for _ in range(3):
         try:
-            measurements = http("GET", url)
-        except (urllib.error.URLError, OSError) as error:
-            report.append(f"- `{tag}`: no `measurements.json` on its GitHub release ({error})")
+            data = json.loads(http("GET", f"{GITHUB_API}/repos/{current}", headers=github_headers()))
+        except (urllib.error.URLError, OSError, ValueError) as error:
+            report.append(f"The repository `{current}` could not be read: {error}")
+            return current
+        parent = data.get("parent") or {}
+        if not data.get("fork") or not parent.get("full_name"):
+            return current
+        current = parent["full_name"]
+    return current
+
+
+def repository_tags(repository: str) -> dict[str, str]:
+    """The tags of the repository -> the commit each one points to (an annotated tag is peeled)."""
+    output = subprocess.run(
+        ["git", "ls-remote", "--tags", f"{GITHUB}/{repository}.git"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    commits: dict[str, str] = {}
+    for line in output.splitlines():
+        commit, _, reference = line.partition("\t")
+        if not reference.startswith("refs/tags/"):
             continue
-        known[hashlib.sha256(measurements).hexdigest()] = tag
-    return known
+        tag = reference.removeprefix("refs/tags/")
+        if tag.endswith("^{}"):
+            commits[tag.removesuffix("^{}")] = commit
+        else:
+            commits.setdefault(tag, commit)
+    return commits
+
+
+def known_statements(repository: str, report: list[str]) -> tuple[dict[str, str], bool]:
+    """SHA-256 hex of every known statement -> the release it belongs to, and whether every
+    statement could be read."""
+    known: dict[str, str] = {}
+    complete = True
+    for tag, commit in repository_tags(repository).items():
+        if tag.startswith("secure-program-v"):
+            try:
+                source = http("GET", f"{RAW}/{repository}/{tag}/{statement_module.PATH}")
+            except (urllib.error.URLError, OSError) as error:
+                report.append(f"- `{tag}`: the file at the tag could not be read ({error})")
+                complete = False
+                continue
+            statement = statement_module.canonical_statement(
+                release=tag,
+                version=statement_module.declared_version(source),
+                sha256_hex=hashlib.sha256(source).hexdigest(),
+                git_commit=commit,
+            )
+            known[hashlib.sha256(statement).hexdigest()] = tag
+        elif tag.startswith("v"):
+            url = f"{GITHUB}/{repository}/releases/download/{tag}/measurements.json"
+            try:
+                measurements = http("GET", url)
+            except (urllib.error.URLError, OSError) as error:
+                report.append(f"- `{tag}`: no `measurements.json` on its GitHub release ({error})")
+                continue
+            known[hashlib.sha256(measurements).hexdigest()] = tag
+    return known, complete
 
 
 def main(argv: list[str]) -> int:
@@ -79,7 +134,13 @@ def main(argv: list[str]) -> int:
     arguments = parser.parse_args(argv)
     pem = RELEASE_KEY.read_bytes()
     report: list[str] = ["# Transparency log monitor", ""]
-    failed = False
+    releases = release_repository(arguments.repository, report)
+    if releases != arguments.repository:
+        report.append(
+            f"The releases of `{arguments.repository}` are the releases of `{releases}`: a fork "
+            "copies the tags of a repository, not its releases."
+        )
+        report.append("")
     try:
         uuids = json.loads(
             http(
@@ -93,7 +154,13 @@ def main(argv: list[str]) -> int:
         Path(arguments.report).write_text("\n".join(report) + "\n")
         return 1
     missing_tags: list[str] = []
-    known = known_statements(arguments.repository, missing_tags)
+    try:
+        known, complete = known_statements(releases, missing_tags)
+    except (subprocess.CalledProcessError, urllib.error.URLError, OSError) as error:
+        report.append(f"The releases could not be read: {error}")
+        Path(arguments.report).write_text("\n".join(report) + "\n")
+        return 1
+    failed = not complete
     known_rows: list[str] = []
     unknown_rows: list[str] = []
     for uuid in uuids if isinstance(uuids, list) else []:
