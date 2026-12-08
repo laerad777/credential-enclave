@@ -13,34 +13,16 @@
 // is `diagnostic`, which takes a fixed string.
 #![deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
 
-mod api;
-mod attest;
-mod clock;
-mod egress;
-mod frame;
-mod lineage;
-mod log_store;
-mod mail;
-mod oauth;
-mod platform;
-mod provider_response;
-mod providers;
-mod state;
-#[cfg(test)]
-mod testing;
-#[cfg(test)]
-mod tests;
-mod vault;
-
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use clock::{Clock, CALIBRATION_INTERVAL};
-use egress::Egress;
-use lineage::Lineage;
-use platform::{PlatformError, SharedPlatform};
-use providers::Definitions;
-use state::{Limits, Node};
+use credential_enclave::api;
+use credential_enclave::clock::{Clock, CALIBRATION_INTERVAL};
+use credential_enclave::egress::Egress;
+use credential_enclave::lineage::Lineage;
+use credential_enclave::platform::{self, PlatformError, SharedPlatform};
+use credential_enclave::providers::Definitions;
+use credential_enclave::state::{Limits, Node};
 
 /// The release tag of this build: the value of `CREDENTIAL_ENCLAVE_RELEASE` at compile time
 /// (the build passes the git tag), or `dev`. It is part of the binding that the attestation
