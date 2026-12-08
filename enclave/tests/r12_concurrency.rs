@@ -28,7 +28,9 @@ use credential_enclave::state::{self, Account, Limits, Node, OperatorConfig, Pen
 use credential_enclave_protocol::app::{self, derive_account_keys, ChainError};
 use credential_enclave_protocol::encoding::{b64u, b64u_decode, to_json, verify, Signed};
 use credential_enclave_protocol::keys::NodeKeys;
-use credential_enclave_protocol::log::{self, entry_hash, object_key, signed_head, EntryBody, Head};
+use credential_enclave_protocol::log::{
+    self, entry_hash, object_key, signed_head, EntryBody, Head,
+};
 use credential_enclave_protocol::purpose;
 use credential_enclave_protocol::secret::Secret;
 use serde_json::{json, Value};
@@ -324,7 +326,9 @@ fn a_held_account_lock_blocks_only_its_own_account() {
         })
     };
     assert!(
-        done_receiver.recv_timeout(Duration::from_millis(150)).is_err(),
+        done_receiver
+            .recv_timeout(Duration::from_millis(150))
+            .is_err(),
         "an append completed while the account lock was held"
     );
     release_sender.send(()).expect("the holder is waiting");
@@ -400,7 +404,10 @@ fn concurrent_appends_to_one_account_keep_a_single_chain() {
         )
     };
     assert_eq!(head.seq, (THREADS * PER_THREAD) as u64);
-    assert_eq!(verify_chain_at(&node, &head, &entries, SYNTHETIC_NONCE), Ok(head));
+    assert_eq!(
+        verify_chain_at(&node, &head, &entries, SYNTHETIC_NONCE),
+        Ok(head)
+    );
 
     // The sequence is exactly 1..=N, in order, and the times do not decrease with `seq`.
     let bodies: Vec<EntryBody> = entries
@@ -675,14 +682,7 @@ fn verify_chain_with(
     head: &Signed,
     nonce: Option<&str>,
 ) -> Result<Head, ChainError> {
-    app::verify_chain(
-        &keys.sign_public(),
-        user,
-        checkpoint,
-        entries,
-        head,
-        nonce,
-    )
+    app::verify_chain(&keys.sign_public(), user, checkpoint, entries, head, nonce)
 }
 
 /// The unmodified synthetic chain verifies from the empty checkpoint, and a checkpoint taken
@@ -706,7 +706,14 @@ fn an_untouched_chain_verifies_and_a_checkpoint_advances() {
     // Advance the checkpoint to entry 2, then verify only entries 3..=5 against the same head.
     let checkpoint = Head {
         seq: 2,
-        hash: entry_hash(&verify(&chain.keys.sign_public(), purpose::LOG_ENTRY, &chain.entries[1]).unwrap()),
+        hash: entry_hash(
+            &verify(
+                &chain.keys.sign_public(),
+                purpose::LOG_ENTRY,
+                &chain.entries[1],
+            )
+            .unwrap(),
+        ),
     };
     assert_eq!(
         verify_chain_with(
@@ -930,14 +937,22 @@ fn deletion_truncation_reordering_and_duplication_are_detected() {
     for index in 0..chain.entries.len() - 1 {
         let mut swapped = chain.entries.clone();
         swapped.swap(index, index + 1);
-        assert_eq!(verify_variant(&swapped), Err(ChainError::Broken), "swap {index}");
+        assert_eq!(
+            verify_variant(&swapped),
+            Err(ChainError::Broken),
+            "swap {index}"
+        );
     }
 
     // An entry of another chain, put in place of one here, does not link.
     let other = build_salted_chain(6, 0x5a);
     for index in 0..chain.entries.len() {
         let foreign = with_entry(&chain.entries, index, other.entries[index].clone());
-        assert_eq!(verify_variant(&foreign), Err(ChainError::Broken), "foreign {index}");
+        assert_eq!(
+            verify_variant(&foreign),
+            Err(ChainError::Broken),
+            "foreign {index}"
+        );
     }
 }
 
@@ -1062,10 +1077,9 @@ fn a_tampered_head_is_rejected() {
         SYNTHETIC_BASE_MS + 10_000,
         false,
     );
-    let mut body: Value = serde_json::from_slice(
-        &verify(&chain.keys.sign_public(), purpose::HEAD, &short).unwrap(),
-    )
-    .unwrap();
+    let mut body: Value =
+        serde_json::from_slice(&verify(&chain.keys.sign_public(), purpose::HEAD, &short).unwrap())
+            .unwrap();
     body["hash"] = json!(b64u(&[0x01; 31]));
     let short_hash = chain.keys.sign(purpose::HEAD, &to_json(&body));
     assert_eq!(check_head(&short_hash), Err(ChainError::Broken));
@@ -1104,7 +1118,12 @@ fn the_chain_hash_and_object_key_bind_the_entry_bytes() {
                 "a changed bit of entry {index} did not change the chain hash"
             );
             assert_ne!(
-                object_key(SYNTHETIC_USER, &chain.keys.node(), index as u64 + 1, &entry_hash(&changed)),
+                object_key(
+                    SYNTHETIC_USER,
+                    &chain.keys.node(),
+                    index as u64 + 1,
+                    &entry_hash(&changed)
+                ),
                 object_key(SYNTHETIC_USER, &chain.keys.node(), index as u64 + 1, &hash),
                 "the object key did not bind the changed hash"
             );
@@ -1245,7 +1264,12 @@ fn the_fixtures_are_synthetic() {
     assert_eq!(body.user_id, SYNTHETIC_USER);
     assert_eq!(body.key_id, SYNTHETIC_KEY_ID);
     let account = derive_account_keys(&ACCOUNT_SEED);
-    let bytes = verify(&chain.keys.sign_public(), purpose::LOG_ENTRY, &chain.entries[0]).unwrap();
+    let bytes = verify(
+        &chain.keys.sign_public(),
+        purpose::LOG_ENTRY,
+        &chain.entries[0],
+    )
+    .unwrap();
     let event: Value = serde_json::from_slice(&app::open_entry(&account.log, &bytes).unwrap())
         .expect("the synthetic event is JSON");
     assert_eq!(event["marker"], SYNTHETIC_MARKER);
