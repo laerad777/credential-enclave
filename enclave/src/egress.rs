@@ -165,6 +165,11 @@ impl OutboundBody {
             OutboundBody::Secret(bytes) => bytes.expose_secret().len(),
         }
     }
+
+    /// Whether the body is empty.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 /// The value of an outbound header.
