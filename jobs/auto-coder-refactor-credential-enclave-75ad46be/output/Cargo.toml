@@ -1,0 +1,17 @@
+[package]
+name = "health-pure"
+version = "0.1.0"
+description = "Synthetic pure-core refactor of credential-enclave enclave/src/api/health.rs (offline, no target-repo changes)"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[profile.dev]
+debug = 1
+
+
+[workspace]
