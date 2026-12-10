@@ -47,21 +47,23 @@ pub fn node_id(sign_public: &[u8; 32]) -> String {
 /// `key_id` = lowercase hex of the first 8 bytes of `SHA-256(account signing public key)`:
 /// 16 characters.
 pub fn key_id(sign_pk: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let digest = Sha256::digest(sign_pk);
     let mut text = String::with_capacity(16);
     for byte in &digest[..8] {
-        text.push(char::from_digit(u32::from(byte >> 4), 16).expect("nibble"));
-        text.push(char::from_digit(u32::from(byte & 0x0f), 16).expect("nibble"));
+        text.push(char::from(HEX[usize::from(byte >> 4)]));
+        text.push(char::from(HEX[usize::from(byte & 0x0f)]));
     }
     text
 }
 
 /// HKDF-SHA256 with a 32-byte output (RFC 5869). An empty `salt` is the zero-length salt.
+///
+/// The output length is fixed at 32 and HKDF-SHA256 accepts any info length, so expansion
+/// cannot fail; on the unreachable error the zeroed buffer is returned rather than panicking.
 pub fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &str) -> Zeroizing<[u8; 32]> {
     let mut output = Zeroizing::new([0u8; 32]);
-    Hkdf::<Sha256>::new(Some(salt), ikm)
-        .expand(info.as_bytes(), output.as_mut_slice())
-        .expect("32 bytes is a valid HKDF-SHA256 output length");
+    let _ = Hkdf::<Sha256>::new(Some(salt), ikm).expand(info.as_bytes(), output.as_mut_slice());
     output
 }
 

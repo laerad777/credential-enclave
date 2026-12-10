@@ -22,7 +22,7 @@ mod surface;
 /// Every host a node can connect to with the embedded definitions: the token addresses, the
 /// revocation addresses and the hosts of the `api` rules.
 fn provider_hosts() -> Vec<String> {
-    let definitions = Definitions::embedded();
+    let definitions = Definitions::embedded().unwrap();
     let mut hosts = BTreeSet::new();
     for name in definitions.names() {
         let definition = definitions.get(name).unwrap();

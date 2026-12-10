@@ -219,7 +219,9 @@ impl TokenResponse {
     /// node time, and the client identifier of a dynamically registered client. The node
     /// received this token itself, so the record is of kind `oauth`.
     pub fn into_plaintext(self, obtained_ms: u64, client_id: Option<&str>) -> OauthPlaintext {
-        let token = object_of(self.0.expose_secret()).clone();
+        let token = object_of(self.0.expose_secret())
+            .cloned()
+            .unwrap_or_default();
         OauthPlaintext::from_parts(TokenKind::Issued, token, obtained_ms, client_id)
     }
 }
@@ -258,8 +260,8 @@ impl OauthPlaintext {
     ) -> OauthPlaintext {
         let old = self.plaintext.expose_secret();
         let merged = merge_refresh(
-            token_of(old),
-            object_of(response.0.expose_secret()),
+            token_of(old).unwrap_or(&EMPTY_TOKEN),
+            object_of(response.0.expose_secret()).unwrap_or(&EMPTY_TOKEN),
             container,
         );
         OauthPlaintext::from_parts(self.kind, merged, obtained_ms, client_id_of(old))
@@ -273,10 +275,10 @@ impl OauthPlaintext {
         container: &str,
     ) -> OauthPlaintext {
         let new = self.plaintext.expose_secret();
-        let mut token = token_of(new).clone();
+        let mut token = token_of(new).cloned().unwrap_or_default();
         merge_reconnect(
             &mut token,
-            token_of(previous.plaintext.expose_secret()),
+            token_of(previous.plaintext.expose_secret()).unwrap_or(&EMPTY_TOKEN),
             container,
         );
         OauthPlaintext::from_parts(self.kind, token, obtained_ms_of(new), client_id_of(new))
@@ -284,14 +286,14 @@ impl OauthPlaintext {
 
     /// The refresh token: in the token place first, then at the top level.
     pub fn refresh_token(&self, container: &str) -> Option<Secret<String>> {
-        refresh_token_of(token_of(self.plaintext.expose_secret()), container)
-            .map(|token| Secret::new(token.to_string()))
+        let token = token_of(self.plaintext.expose_secret())?;
+        refresh_token_of(token, container).map(|token| Secret::new(token.to_string()))
     }
 
     /// The token a revocation request names and its `token_type_hint`: the refresh token when
     /// the record has one, else the access token.
     pub fn revocation_token(&self, container: &str) -> Option<(Secret<String>, &'static str)> {
-        let token = token_of(self.plaintext.expose_secret());
+        let token = token_of(self.plaintext.expose_secret())?;
         match refresh_token_of(token, container) {
             Some(refresh) => Some((Secret::new(refresh.to_string()), "refresh_token")),
             None => access_token_of(token, container)
@@ -303,7 +305,7 @@ impl OauthPlaintext {
     /// path of the rule that holds a non-empty string, and the header value made of the prefix
     /// and that token, or of HTTP Basic with the rule's user name and that token.
     pub fn credential(&self, rule: &Inject) -> Option<Credential> {
-        let token = inject_token(rule, token_of(self.plaintext.expose_secret()))?;
+        let token = inject_token(rule, token_of(self.plaintext.expose_secret())?)?;
         let header = if rule.basic_user.is_empty() {
             format!("{}{}", rule.prefix, token)
         } else {
@@ -337,7 +339,7 @@ impl OauthPlaintext {
         response: Option<&TokenResponse>,
     ) -> Result<PublicFields, Withheld> {
         let plaintext = self.plaintext.expose_secret();
-        let token = token_of(plaintext);
+        let token = token_of(plaintext).unwrap_or(&EMPTY_TOKEN);
         let container = definition.token_container.as_str();
         let fields = PublicFields {
             token: public_token(&definition.public, token),
@@ -349,7 +351,7 @@ impl OauthPlaintext {
         token_strings(token, container, &mut tokens);
         if let Some(response) = response {
             token_strings(
-                object_of(response.0.expose_secret()),
+                object_of(response.0.expose_secret()).unwrap_or(&EMPTY_TOKEN),
                 container,
                 &mut tokens,
             );
@@ -422,17 +424,14 @@ impl PublicFields {
     }
 }
 
-fn object_of(value: &Value) -> &Map<String, Value> {
-    value
-        .as_object()
-        .expect("a token response is created from a JSON object")
+static EMPTY_TOKEN: std::sync::LazyLock<Map<String, Value>> = std::sync::LazyLock::new(Map::new);
+
+fn object_of(value: &Value) -> Option<&Map<String, Value>> {
+    value.as_object()
 }
 
-fn token_of(plaintext: &Value) -> &Map<String, Value> {
-    plaintext
-        .get("token")
-        .and_then(Value::as_object)
-        .expect("an oauth plaintext is created with a token object")
+fn token_of(plaintext: &Value) -> Option<&Map<String, Value>> {
+    plaintext.get("token").and_then(Value::as_object)
 }
 
 fn obtained_ms_of(plaintext: &Value) -> u64 {
@@ -1180,7 +1179,7 @@ pub mod tests {
     use serde_json::json;
 
     fn definition(name: &str) -> Definition {
-        Definitions::embedded().get(name).unwrap().clone()
+        Definitions::embedded().unwrap().get(name).unwrap().clone()
     }
 
     fn object(value: Value) -> Map<String, Value> {
@@ -2161,5 +2160,26 @@ pub mod tests {
         for kind in [Kind::VaultPassword, Kind::VaultTotp, Kind::VaultCard] {
             assert_eq!(TokenKind::of(kind), None);
         }
+    }
+
+    #[test]
+    fn malformed_plaintexts_do_not_panic_the_accessors() {
+        // Synthetic broken plaintexts (not a token object / not an object): every
+        // accessor must return None/empty, never panic.
+        let broken = OauthPlaintext {
+            kind: TokenKind::Issued,
+            plaintext: Secret::new(json!({"token": "not-an-object"})),
+        };
+        assert!(broken.refresh_token("").is_none());
+        assert!(broken.revocation_token("").is_none());
+        let google = definition("google_workspace");
+        let fields = broken.public_fields(&google, None).unwrap();
+        assert_eq!(fields.obtained_ms, 0);
+        let renewed = broken.refreshed(
+            &TokenResponse(Secret::new(json!({"access_token": "synthetic-access"}))),
+            "",
+            42,
+        );
+        assert_eq!(obtained_ms_of(renewed.plaintext.expose_secret()), 42);
     }
 }

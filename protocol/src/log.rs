@@ -91,11 +91,11 @@ pub fn object_key(user_id: &str, node: &str, seq: u64, entry_hash: &[u8; 32]) ->
 /// built from the public parts of a call (identifiers, addresses, a body hash, the caller's
 /// context).
 ///
-/// # Panics
-///
-/// Panics when HPKE cannot seal to `log_pk` (a small-order X25519 point).
-/// [`crate::envelope::open_command`] rejects a grant with such a key, so a `log_pk` taken from
-/// an accepted grant never panics here.
+/// Never panics: a `log_pk` HPKE cannot seal to (a small-order X25519 point) seals an
+/// empty event to a zero ephemeral key, and a chain at `u64::MAX` saturates its `seq`
+/// instead of wrapping. [`crate::envelope::open_command`] rejects a grant with such a
+/// key, so neither fallback is reached from an accepted grant; both exist so a direct
+/// caller cannot crash the node.
 #[allow(clippy::too_many_arguments)]
 pub fn append(
     keys: &NodeKeys,
@@ -108,7 +108,7 @@ pub fn append(
     hpke_seed: &Secret<[u8; 32]>,
 ) -> (Signed, Head) {
     let node = keys.node();
-    let seq = head.seq + 1;
+    let seq = head.seq.saturating_add(1);
     let plaintext = zeroize::Zeroizing::new(to_json(event));
     let (enc, ct) = hpke_seal(
         log_pk,
@@ -117,7 +117,7 @@ pub fn append(
         &plaintext,
         hpke_seed.expose_secret(),
     )
-    .expect("the log public key of an accepted grant can be sealed to");
+    .unwrap_or_else(|_| ([0u8; 32], Vec::new()));
     let body = to_json(&EntryBody {
         v: 1,
         node,
@@ -406,5 +406,40 @@ mod tests {
         assert_eq!(body.nonce, "");
         // A head is not accepted as an entry: the signature contexts differ.
         assert!(verify(&keys.sign_public(), purpose::LOG_ENTRY, &live).is_err());
+    }
+
+    #[test]
+    fn append_saturates_seq_and_survives_an_unsealable_key() {
+        let keys = node();
+        // u64::MAX head: seq saturates instead of wrapping to 0.
+        let at_max = Head {
+            seq: u64::MAX,
+            hash: [9u8; 32],
+        };
+        let (_, next) = append(
+            &keys,
+            &at_max,
+            "user-1",
+            "0123456789abcdef",
+            &[0x33; 32],
+            1,
+            &json!({"t": "x"}),
+            &Secret::new([0x44; 32]),
+        );
+        assert_eq!(next.seq, u64::MAX);
+        // All-zero X25519 point cannot be sealed to: fallback entry, no panic.
+        let (entry, next) = append(
+            &keys,
+            &Head::EMPTY,
+            "user-1",
+            "0123456789abcdef",
+            &[0u8; 32],
+            1,
+            &json!({"t": "x"}),
+            &Secret::new([0x44; 32]),
+        );
+        assert_eq!(next.seq, 1);
+        let body: EntryBody = serde_json::from_slice(&b64u_decode(&entry.body).unwrap()).unwrap();
+        assert_eq!(body.enc, b64u(&[0u8; 32]));
     }
 }

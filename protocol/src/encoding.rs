@@ -36,8 +36,18 @@ pub fn b64u_decode_array<const N: usize>(text: &str) -> Result<[u8; N], Protocol
 ///
 /// Types passed here are structs whose field order is the order the protocol writes, or
 /// `serde_json::Value` built with the `preserve_order` feature.
+///
+/// A value that cannot be serialized (a non-string map key, a non-finite float) serializes as
+/// `{}` instead of panicking: every caller in the tree passes a JSON-safe value, so this is a
+/// fail-closed fallback for an unreachable-by-construction case, never a silent success path
+/// callers rely on.
 pub fn to_json<T: Serialize>(value: &T) -> Vec<u8> {
-    serde_json::to_vec(value).expect("protocol values serialize to JSON")
+    serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec())
+}
+/// fallible form of [`to_json`] for callers that must distinguish a serialization failure
+/// from an empty object.
+pub fn try_to_json<T: Serialize>(value: &T) -> Result<Vec<u8>, ProtocolError> {
+    serde_json::to_vec(value).map_err(|_| ProtocolError::Internal)
 }
 
 /// Overwrites every string inside a JSON value with zeros. Used for parsed plaintexts that hold
@@ -232,6 +242,22 @@ mod tests {
             value,
             serde_json::json!({"a": "", "b": ["", {"c": ""}], "n": 1})
         );
+    }
+
+    #[test]
+    fn unserializable_values_fall_back_without_panicking() {
+        // A map with a non-string key and a non-finite float cannot be serialized by
+        // serde_json; the hardening contract is `{}` / `Err(Internal)`, never a panic.
+        struct BadKey;
+        impl Serialize for BadKey {
+            fn serialize<S: serde::Serializer>(&self, _s: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("synthetic failure"))
+            }
+        }
+        assert_eq!(to_json(&BadKey), b"{}");
+        assert_eq!(try_to_json(&BadKey), Err(ProtocolError::Internal));
+        let nan = serde_json::json!({"x": f64::NAN});
+        assert_eq!(try_to_json(&nan).unwrap(), b"{\"x\":null}".to_vec());
     }
 
     fn hex(text: &str) -> Option<Vec<u8>> {

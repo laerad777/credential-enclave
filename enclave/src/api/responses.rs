@@ -366,7 +366,7 @@ impl HttpBody for FrameBody {
     ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
         let next = self.parts.pop_front();
         if let Some(part) = &next {
-            self.remaining -= part.len() as u64;
+            self.remaining = self.remaining.saturating_sub(part.len() as u64);
         }
         Poll::Ready(next.map(|part| Ok(Frame::data(part))))
     }
@@ -393,7 +393,7 @@ pub fn forward_frame(
         headers,
         entry,
     });
-    let remaining = (head.len() + body.len()) as u64;
+    let remaining = (head.len() as u64).saturating_add(body.len() as u64);
     let frame_body = FrameBody {
         parts: VecDeque::from([Bytes::from(head), Bytes::from(body)]),
         remaining,

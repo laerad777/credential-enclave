@@ -32,7 +32,7 @@ use rustls::{ClientConfig, RootCertStore};
 use tokio_rustls::TlsConnector;
 
 use crate::clock::{Clock, TlsTime};
-use crate::platform::DynPlatform;
+use crate::platform::{DynPlatform, PlatformError};
 use crate::providers::Destination;
 
 /// The port of every provider address and of the log store.
@@ -286,8 +286,9 @@ pub struct Egress {
 
 impl Egress {
     /// The TLS client of a running node: the trust roots are the `webpki-roots` compiled into
-    /// the binary.
-    pub fn new(clock: Arc<Clock>) -> Egress {
+    /// the binary. Fails with `PlatformError` (no panic) when the ring provider cannot
+    /// build a client configuration with the default protocol versions.
+    pub fn new(clock: Arc<Clock>) -> Result<Egress, PlatformError> {
         let mut roots = RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         Egress::build(clock, roots)
@@ -296,23 +297,26 @@ impl Egress {
     /// A TLS client that trusts the given roots only. Tests use it to trust the certificate
     /// authority of their provider stand-in. The node binary does not contain this function.
     #[cfg(test)]
-    pub fn with_test_roots(clock: Arc<Clock>, roots: RootCertStore) -> Egress {
+    pub fn with_test_roots(
+        clock: Arc<Clock>,
+        roots: RootCertStore,
+    ) -> Result<Egress, PlatformError> {
         Egress::build(clock, roots)
     }
 
-    fn build(clock: Arc<Clock>, roots: RootCertStore) -> Egress {
+    fn build(clock: Arc<Clock>, roots: RootCertStore) -> Result<Egress, PlatformError> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut config = ClientConfig::builder_with_details(provider, Arc::new(TlsTime(clock)))
-            .with_safe_default_protocol_versions()
-            .expect("the ring provider supports the default TLS versions")
+            .with_protocol_versions(rustls::DEFAULT_VERSIONS)
+            .map_err(|_| PlatformError("the TLS client configuration is unsupported"))?
             .with_root_certificates(roots)
             .with_no_client_auth();
         let mail_connector = TlsConnector::from(Arc::new(config.clone()));
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        Egress {
+        Ok(Egress {
             connector: TlsConnector::from(Arc::new(config)),
             mail_connector,
-        }
+        })
     }
 
     /// Opens a connection to port 443 of `host` and returns its HTTP/1.1 sender: the byte pipe

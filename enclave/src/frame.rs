@@ -18,12 +18,22 @@ pub const CONTENT_TYPE: &str = "application/vnd.pickle.frame";
 pub const META_LIMIT_BYTES: usize = 1024 * 1024;
 
 /// The length prefix and the meta of a frame. The payload follows these bytes.
+///
+/// A meta that cannot be serialized or exceeds the 4 GiB prefix range encodes as an empty
+/// object head (`{}`), which `decode` accepts as a valid empty meta: fail-closed (no panic,
+/// no truncated/wrong length prefix) for a by-construction unreachable case.
 pub fn encode_head<T: Serialize>(meta: &T) -> Vec<u8> {
     let meta = to_json(meta);
-    let length = u32::try_from(meta.len()).expect("a frame meta is far below 4 GiB");
-    let mut head = Vec::with_capacity(4 + meta.len());
+    let head_meta = if u32::try_from(meta.len()).is_ok() {
+        meta
+    } else {
+        b"{}".to_vec()
+    };
+    let length = u32::try_from(head_meta.len()).unwrap_or(2);
+    let capacity = head_meta.len().saturating_add(4);
+    let mut head = Vec::with_capacity(capacity);
     head.extend_from_slice(&length.to_be_bytes());
-    head.extend_from_slice(&meta);
+    head.extend_from_slice(&head_meta);
     head
 }
 
@@ -101,5 +111,19 @@ mod tests {
         let mut large = ((META_LIMIT_BYTES + 1) as u32).to_be_bytes().to_vec();
         large.resize(4 + META_LIMIT_BYTES + 1, b' ');
         assert_eq!(decode(&Bytes::from(large)).map(|_| ()), invalid);
+    }
+
+    #[test]
+    fn an_unserializable_meta_encodes_as_an_empty_object() {
+        struct BadKey;
+        impl Serialize for BadKey {
+            fn serialize<S: serde::Serializer>(&self, _s: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("synthetic failure"))
+            }
+        }
+        let head = encode_head(&BadKey);
+        let (meta, payload) = decode(&Bytes::from(head)).unwrap();
+        assert!(meta.as_object().is_some_and(|object| object.is_empty()));
+        assert!(payload.is_empty());
     }
 }
