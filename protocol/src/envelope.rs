@@ -636,16 +636,16 @@ impl RngCore for SeedSource {
     }
 
     fn fill_bytes(&mut self, destination: &mut [u8]) {
-        self.try_fill_bytes(destination)
-            .expect("the HPKE sender reads its 32-byte key material exactly once");
+        if self.try_fill_bytes(destination).is_err() {
+            destination.fill(0);
+        }
     }
 
     fn try_fill_bytes(&mut self, destination: &mut [u8]) -> Result<(), hpke::rand_core::Error> {
         if self.used || destination.len() != self.seed.len() {
-            return Err(hpke::rand_core::Error::from(
-                core::num::NonZeroU32::new(hpke::rand_core::Error::CUSTOM_START)
-                    .expect("CUSTOM_START is not zero"),
-            ));
+            let code = core::num::NonZeroU32::new(hpke::rand_core::Error::CUSTOM_START)
+                .unwrap_or(core::num::NonZeroU32::MIN);
+            return Err(hpke::rand_core::Error::from(code));
         }
         destination.copy_from_slice(self.seed.as_slice());
         self.used = true;

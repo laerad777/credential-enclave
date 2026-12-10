@@ -1219,7 +1219,7 @@ mod fixture {
             let secrets = Arc::new(Secrets::default());
             let stand_in = Arc::new(StandIn {
                 secrets: secrets.clone(),
-                definitions: Definitions::embedded(),
+                definitions: Definitions::embedded().unwrap(),
                 issued: Mutex::default(),
                 scripted: Mutex::default(),
             });

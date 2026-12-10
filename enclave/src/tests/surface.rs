@@ -295,7 +295,7 @@ async fn a_node_keeps_at_most_its_limit_of_challenges() {
     let provider = quiet_provider().await;
     let harness = Harness::with(
         &provider,
-        crate::providers::Definitions::embedded(),
+        crate::providers::Definitions::embedded().unwrap(),
         crate::state::Limits {
             challenges: 3,
             ..crate::state::Limits::default()

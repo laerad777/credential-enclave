@@ -489,7 +489,11 @@ impl Harness {
     /// stand-in for every host the stand-in has a certificate for. The operator configuration
     /// is not set.
     pub fn new(provider: &Provider) -> Harness {
-        Harness::with(provider, Definitions::embedded(), Limits::default())
+        Harness::with(
+            provider,
+            Definitions::embedded().unwrap(),
+            Limits::default(),
+        )
     }
 
     /// A node with the given definitions and limits.
@@ -502,7 +506,7 @@ impl Harness {
         Harness::on(
             TestPlatform::measured(measurement),
             provider,
-            Definitions::embedded(),
+            Definitions::embedded().unwrap(),
             Limits::default(),
         )
     }
@@ -516,7 +520,7 @@ impl Harness {
         let platform = Arc::new(platform);
         provider.route(&platform);
         let clock = Arc::new(Clock::start(platform.as_ref()).unwrap());
-        let egress = Egress::with_test_roots(clock.clone(), provider.roots());
+        let egress = Egress::with_test_roots(clock.clone(), provider.roots()).unwrap();
         let node = Arc::new(
             Node::start(
                 platform.clone(),
@@ -550,12 +554,12 @@ impl Harness {
         let clock = Arc::new(Clock::start(platform.as_ref()).unwrap());
         let mut roots = provider.roots();
         roots.roots.extend(extra_roots.roots);
-        let egress = Egress::with_test_roots(clock.clone(), roots);
+        let egress = Egress::with_test_roots(clock.clone(), roots).unwrap();
         let node = Arc::new(
             Node::start(
                 platform.clone(),
                 clock,
-                Definitions::embedded(),
+                Definitions::embedded().unwrap(),
                 egress,
                 RELEASE,
                 Lineage::read(RELEASE_KEY_PEM, LOG_KEY_PEM, b"[]", RELEASE).unwrap(),
@@ -705,7 +709,7 @@ impl Harness {
         Harness::on(
             TestPlatform::with_draws(draws),
             provider,
-            Definitions::embedded(),
+            Definitions::embedded().unwrap(),
             Limits::default(),
         )
     }

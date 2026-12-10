@@ -811,14 +811,11 @@ pub struct Definitions {
 }
 
 impl Definitions {
-    /// The definitions compiled into the binary.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the embedded file is invalid. A test of this module parses the embedded
-    /// file, so a release build never carries an invalid one.
-    pub fn embedded() -> Definitions {
-        Definitions::parse(EMBEDDED).expect("the embedded provider definitions are valid")
+    /// The definitions compiled into the binary, or `Err` describing why the embedded
+    /// document is invalid. Never panics: a broken embedded file is a startup error the
+    /// caller reports, not a crash.
+    pub fn embedded() -> Result<Definitions, String> {
+        Definitions::parse(EMBEDDED)
     }
 
     /// Parses and validates a definitions document. The node program calls it for the document
@@ -854,7 +851,7 @@ mod tests {
     use super::*;
 
     fn embedded() -> Definitions {
-        Definitions::embedded()
+        Definitions::embedded().unwrap()
     }
 
     fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {

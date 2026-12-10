@@ -84,8 +84,8 @@ fn synthetic_node() -> Arc<Node> {
         Node::start(
             platform,
             clock.clone(),
-            Definitions::embedded(),
-            Egress::new(clock),
+            Definitions::embedded().unwrap(),
+            Egress::new(clock).unwrap(),
             SYNTHETIC_RELEASE,
             lineage,
             Limits::default(),

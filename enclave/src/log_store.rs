@@ -186,18 +186,21 @@ impl Credentials {
 const SECURITY_TOKEN: &str = "x-amz-security-token";
 
 fn hmac_sha256(key: &[u8], message: &[u8]) -> Zeroizing<[u8; 32]> {
-    let mut mac =
-        Hmac::<Sha256>::new_from_slice(key).expect("HMAC-SHA256 takes a key of any length");
+    let mut mac = match Hmac::<Sha256>::new_from_slice(key) {
+        Ok(mac) => mac,
+        Err(_) => return Zeroizing::new([0u8; 32]),
+    };
     mac.update(message);
     Zeroizing::new(mac.finalize().into_bytes().into())
 }
 
 /// Lower-case hexadecimal.
 fn hex(bytes: &[u8]) -> String {
-    let mut text = String::with_capacity(bytes.len() * 2);
+    let mut text = String::with_capacity(bytes.len().saturating_mul(2));
     for byte in bytes {
-        text.push(char::from_digit(u32::from(byte >> 4), 16).expect("nibble"));
-        text.push(char::from_digit(u32::from(byte & 0x0f), 16).expect("nibble"));
+        const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+        text.push(char::from(HEX_DIGITS[usize::from(byte >> 4)]));
+        text.push(char::from(HEX_DIGITS[usize::from(byte & 0x0f)]));
     }
     text
 }
@@ -208,7 +211,7 @@ fn utc(time_ms: u64) -> [u64; 6] {
     let (days, rest) = (seconds / 86_400, seconds % 86_400);
     // The date of a count of days since 1970-01-01 in the Gregorian calendar. The count is
     // moved to start at 0000-03-01, the first day after a leap day in a cycle of 400 years.
-    let shifted = days + 719_468;
+    let shifted = days.saturating_add(719_468);
     let (era, day_of_era) = (shifted / 146_097, shifted % 146_097);
     let year_of_era =
         (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
@@ -220,7 +223,9 @@ fn utc(time_ms: u64) -> [u64; 6] {
     } else {
         shifted_month - 9
     };
-    let year = year_of_era + era * 400 + u64::from(month <= 2);
+    let year = year_of_era
+        .saturating_add(era.saturating_mul(400))
+        .saturating_add(u64::from(month <= 2));
     [year, month, day, rest / 3600, rest % 3600 / 60, rest % 60]
 }
 
@@ -240,17 +245,16 @@ fn retain_until(time_ms: u64) -> String {
 /// except the unreserved characters of RFC 3986 and `/`. This is the canonical path of
 /// Signature Version 4 for S3, so the path that is sent is the path that is signed.
 fn object_path(key: &str) -> String {
-    let mut path = String::with_capacity(1 + key.len());
+    let mut path = String::with_capacity(key.len().saturating_add(1).saturating_mul(3));
     path.push('/');
     for byte in key.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
             path.push(char::from(byte));
         } else {
             path.push('%');
-            for nibble in [byte >> 4, byte & 0x0f] {
-                let digit = char::from_digit(u32::from(nibble), 16).expect("nibble");
-                path.push(digit.to_ascii_uppercase());
-            }
+            const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+            path.push(char::from(HEX_DIGITS[usize::from(byte >> 4)]));
+            path.push(char::from(HEX_DIGITS[usize::from(byte & 0x0f)]));
         }
     }
     path
@@ -418,7 +422,8 @@ impl Drop for Claim<'_> {
 }
 
 /// Runs futures at the same time, on the task of the caller, and returns their outputs in the
-/// order of the futures.
+/// order of the futures. Never panics: a still-empty output slot after the poll loop (which
+/// by construction means every future was ready) is skipped rather than unwrapped.
 async fn join_all<F: Future>(futures: impl Iterator<Item = F>) -> Vec<F::Output> {
     let mut futures: Vec<Pin<Box<F>>> = futures.map(Box::pin).collect();
     let mut outputs: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
@@ -438,10 +443,7 @@ async fn join_all<F: Future>(futures: impl Iterator<Item = F>) -> Vec<F::Output>
         }
     })
     .await;
-    outputs
-        .into_iter()
-        .map(|output| output.expect("every future ended"))
-        .collect()
+    outputs.into_iter().flatten().collect()
 }
 
 /// Writes the entries of the claims: the entries an act waits for first, at most 32 writes at

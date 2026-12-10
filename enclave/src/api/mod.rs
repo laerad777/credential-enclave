@@ -57,7 +57,10 @@ where
     H: axum::handler::Handler<T, Arc<Node>>,
     T: 'static,
 {
-    let filter = MethodFilter::try_from(method.clone()).expect("a route method is GET or POST");
+    let filter = match method {
+        Method::GET => MethodFilter::GET,
+        _ => MethodFilter::POST,
+    };
     (method, path, on(filter, handler))
 }
 

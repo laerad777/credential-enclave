@@ -14,7 +14,8 @@ const DIGITS: u32 = 6;
 /// optional, and leftover bits that do not fill a byte are dropped.
 fn base32_decode(text: &str) -> Result<Zeroizing<Vec<u8>>, ProtocolError> {
     let trimmed = text.trim_end_matches('=');
-    let mut output = Zeroizing::new(Vec::with_capacity(trimmed.len() * 5 / 8));
+    let capacity = trimmed.len().checked_mul(5).map(|n| n / 8).unwrap_or(0);
+    let mut output = Zeroizing::new(Vec::with_capacity(capacity));
     let mut buffer: u32 = 0;
     let mut bits: u32 = 0;
     for character in trimmed.bytes() {

@@ -168,7 +168,7 @@ pub fn utc(time_ms: u64) -> String {
     // `civil_from_days` of Howard Hinnant ("chrono-Compatible Low-Level Date Algorithms"),
     // for day counts that are not negative. A year starts on March 1 in it, so a leap day is
     // the last day of a year, and 146097 days are 400 years.
-    let shifted = days + 719_468;
+    let shifted = days.saturating_add(719_468);
     let (era, day_of_era) = (shifted / 146_097, shifted % 146_097);
     let year_of_era =
         (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
@@ -180,7 +180,9 @@ pub fn utc(time_ms: u64) -> String {
     } else {
         month_from_march - 9
     };
-    let year = year_of_era + era * 400 + u64::from(month <= 2);
+    let year = year_of_era
+        .saturating_add(era.saturating_mul(400))
+        .saturating_add(u64::from(month <= 2));
     format!(
         "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
         second_of_day / 3600,

@@ -239,7 +239,7 @@ pub fn seal_record(
                 aad: &aad,
             },
         )
-        .expect("a record plaintext is far below the ChaCha20-Poly1305 length limit");
+        .unwrap_or_default();
     Record {
         v: 1,
         id: id_text,

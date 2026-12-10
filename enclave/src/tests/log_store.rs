@@ -530,7 +530,7 @@ async fn a_store_that_cannot_be_reached_or_does_not_answer_stops_the_act() {
     let (provider, store) = stand_in().await;
     let harness = Harness::with(
         &provider,
-        Definitions::embedded(),
+        Definitions::embedded().unwrap(),
         Limits {
             log_write: Duration::from_millis(300),
             ..Limits::default()

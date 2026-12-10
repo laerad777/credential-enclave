@@ -754,7 +754,7 @@ async fn bodies_above_the_limit_are_too_large() {
     let provider = provider(move |_| answers.lock().unwrap().remove(0)).await;
     let harness = Harness::with(
         &provider,
-        Definitions::embedded(),
+        Definitions::embedded().unwrap(),
         Limits {
             body_bytes: SMALL,
             ..Limits::default()
