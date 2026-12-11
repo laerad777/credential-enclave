@@ -153,7 +153,7 @@ async fn accept_grant(
         return Ok(failed(ProtocolError::BadChallenge, head_of(node, user_id)));
     };
     let account = node.account_or_create(user_id);
-    let (entry, seq, not_after_ms) = {
+    let (entry, seq, not_after_ms, first_entry) = {
         let mut account = lock(&account);
         // 12, for a grant: the challenge was issued after the last revoke of the account that
         // this node accepted. A sealed grant is a value its carrier can keep: one that was
@@ -173,7 +173,7 @@ async fn accept_grant(
             .min(now_ms.saturating_add(limits::GRANT_MAX_MS));
         // 14: the entry.
         node.ensure_open()?;
-        let entry = node.append_entry(
+        let (entry, first_entry) = node.append_entry(
             &mut account,
             user_id,
             &key_id,
@@ -181,8 +181,11 @@ async fn accept_grant(
             now_ms,
             &events::grant_accepted(not_after_ms, grant.custody),
         )?;
-        (entry, account.head.seq, not_after_ms)
+        (entry, account.head.seq, not_after_ms, first_entry)
     };
+    if first_entry {
+        node.note_chain(user_id);
+    }
     // 14: the user key is put in place only after the log store confirmed the entry. When it
     // does not, the entry stays on the chain as a pending entry and the node holds no key.
     if log_store::confirm(node, user_id, &account, &[seq])
@@ -268,7 +271,7 @@ async fn accept_revoke(
         ));
     }
     let account = node.account_or_create(user_id);
-    let (head, entry) = {
+    let (head, entry, first_entry) = {
         let mut account = lock(&account);
         node.ensure_open()?;
         // A grant whose time passed is no grant.
@@ -289,16 +292,19 @@ async fn accept_revoke(
             }
             GrantState::None | GrantState::Expired { .. } | GrantState::Revoked { .. } => None,
         };
-        let entry = match sealed_to {
-            Some((grant_key_id, log_pk)) => Some(node.append_entry(
-                &mut account,
-                user_id,
-                &grant_key_id,
-                &log_pk,
-                now_ms,
-                &events::grant_revoked(),
-            )?),
-            None => None,
+        let (entry, first_entry) = match sealed_to {
+            Some((grant_key_id, log_pk)) => {
+                let (entry, first_entry) = node.append_entry(
+                    &mut account,
+                    user_id,
+                    &grant_key_id,
+                    &log_pk,
+                    now_ms,
+                    &events::grant_revoked(),
+                )?;
+                (Some(entry), first_entry)
+            }
+            None => (None, false),
         };
         // Replacing the state drops the grant: its user key is overwritten with zeros. The
         // kept `refresh` responses go with it.
@@ -313,8 +319,11 @@ async fn accept_revoke(
         // Neither does a grant that was made before this moment: the serial drawn here, under
         // the lock of the account, is larger than the serial of every challenge issued so far.
         account.revoke_serial = node.next_serial();
-        (account.head, entry)
+        (account.head, entry, first_entry)
     };
+    if first_entry {
+        node.note_chain(user_id);
+    }
     // The key is gone. The entry is written when the store takes it, now or with a later
     // write of the account: a revoke is never refused for the log store.
     if entry.is_some() {

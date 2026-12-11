@@ -161,7 +161,7 @@ async fn run(node: &Node, request: Request) -> Result<Response, ApiError> {
     node.operator_config()?;
     let account = node.account(user_id).ok_or(ProtocolError::GrantRequired)?;
     log_store::admit(node, user_id, &account).await?;
-    let (outbound, token, entry, seq) = {
+    let (outbound, token, entry, seq, first_entry) = {
         let mut account = lock(&account);
         node.ensure_open()?;
         let now_ms = node.now_ms();
@@ -220,8 +220,8 @@ async fn run(node: &Node, request: Request) -> Result<Response, ApiError> {
             target.query(),
         );
         let shared = account.recent.get(&key).copied().filter(|_| mergeable);
-        let (entry, seq) = if let Some(shared) = shared {
-            (None, shared.seq)
+        let (entry, seq, first_entry) = if let Some(shared) = shared {
+            (None, shared.seq, false)
         } else {
             // 6
             let event = events::provider_request(
@@ -235,7 +235,7 @@ async fn run(node: &Node, request: Request) -> Result<Response, ApiError> {
                 context,
                 mergeable,
             );
-            let entry = node.append_entry(
+            let (entry, first_entry) = node.append_entry(
                 &mut account,
                 user_id,
                 &grant.key_id,
@@ -253,10 +253,13 @@ async fn run(node: &Node, request: Request) -> Result<Response, ApiError> {
                     },
                 );
             }
-            (Some(entry), seq)
+            (Some(entry), seq, first_entry)
         };
-        (outbound, token, entry, seq)
+        (outbound, token, entry, seq, first_entry)
     };
+    if first_entry {
+        node.note_chain(user_id);
+    }
     drop(payload);
 
     // 5, 6: the request leaves only after the log store confirmed its entry. For a request

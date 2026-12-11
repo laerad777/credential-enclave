@@ -213,7 +213,7 @@ async fn run_export(node: &Node, request: Request) -> Result<Response, ApiError>
                         seq: next_seq,
                     });
                     let (key_id, log_pk) = (key_id(&held.sign_pk), held.log_pk);
-                    entries.push(node.append_entry_seeded(
+                    let (entry, _first_entry) = node.append_entry_seeded(
                         &mut account,
                         &user_id,
                         &key_id,
@@ -221,7 +221,8 @@ async fn run_export(node: &Node, request: Request) -> Result<Response, ApiError>
                         now_ms,
                         &events::grant_transferred_out(&to),
                         &seed,
-                    ));
+                    );
+                    entries.push(entry);
                     next_seq
                 }
             }
@@ -357,8 +358,8 @@ async fn run_import(node: &Node, request: Request) -> Result<Response, ApiError>
             continue;
         }
         let not_after_ms = grant.not_after_ms.min(latest_ms);
-        let account = node.account_or_create(&grant.user_id);
-        let mut account = lock(&account);
+        let account_lock = node.account_or_create(&grant.user_id);
+        let mut account = lock(&account_lock);
         if node.ensure_open().is_err() {
             break;
         }
@@ -375,7 +376,7 @@ async fn run_import(node: &Node, request: Request) -> Result<Response, ApiError>
             GrantState::Revoked { .. } => {}
             GrantState::None | GrantState::Expired { .. } => {
                 let key_id = key_id(&grant.sign_pk);
-                entries.push(node.append_entry_seeded(
+                let (entry, first_entry) = node.append_entry_seeded(
                     &mut account,
                     &grant.user_id,
                     &key_id,
@@ -383,7 +384,8 @@ async fn run_import(node: &Node, request: Request) -> Result<Response, ApiError>
                     now_ms,
                     &events::grant_transferred_in(&from, not_after_ms, grant.custody),
                     &seed,
-                ));
+                );
+                entries.push(entry);
                 let seq = account.head.seq;
                 account.leave_pending(seq);
                 account.grant = GrantState::Active(ActiveGrant {
@@ -395,6 +397,13 @@ async fn run_import(node: &Node, request: Request) -> Result<Response, ApiError>
                     not_after_ms,
                     exported_to: Vec::new(),
                 });
+                // The account lock ends with this iteration. The chain flag is stored after
+                // it: storing it takes the map lock.
+                drop(account);
+                if first_entry {
+                    node.note_chain(&grant.user_id);
+                }
+                // `account_lock` stays until the iteration ends.
             }
         }
     }

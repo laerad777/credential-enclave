@@ -563,6 +563,57 @@ async fn close_ends_every_chain_with_a_final_head() {
     assert_eq!(harness.head_seq("alice"), 2);
 }
 
+/// `close/heads` lists the accounts that have a chain and then locks each one to sign its
+/// final head. The listing must not take an account lock while it holds the account map:
+/// a grant, a revoke or an import already holds the account lock, and the two orders wait
+/// on each other forever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn close_heads_finishes_while_an_account_lock_is_held() {
+    let provider = quiet_provider().await;
+    let harness = Harness::configured(&provider).await;
+    let alice = App::new("alice", 1);
+    alice.grant(&harness).await;
+    assert_eq!(harness.post("/v1/close", json!({})).await.0, 200);
+
+    let account = harness.node.account("alice").unwrap();
+    // Held for the whole listing. `try_lock` from the runtime thread would succeed on the
+    // same thread, so the lock is taken here on a thread that does not poll the call.
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let held = account.clone();
+    let holder = std::thread::spawn(move || {
+        let guard = lock(&held);
+        locked_tx.send(()).unwrap();
+        let _ = release_rx.recv();
+        drop(guard);
+    });
+    locked_rx.recv().unwrap();
+
+    let node = harness.node.clone();
+    let listing = tokio::task::spawn_blocking(move || node.accounts_with_chain());
+    let finished = tokio::time::timeout(std::time::Duration::from_millis(200), listing).await;
+    drop(release_tx);
+    holder.join().unwrap();
+    let accounts = finished
+        .expect("the account listing waited on an account lock")
+        .unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].0, "alice");
+
+    // The same order through the call: the final head is signed after the listing, and the
+    // account lock this test holds does not stop the call once the listing has copied the
+    // handle out.
+    let (status, body) = harness
+        .post("/v1/close/heads", json!({"cursor": "", "limit": 1000}))
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["heads"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        harness.verified(purpose::HEAD, &body["heads"][0])["user_id"],
+        "alice"
+    );
+}
+
 #[tokio::test]
 async fn the_time_of_an_entry_is_never_before_the_time_of_the_entry_in_front_of_it() {
     let provider = quiet_provider().await;
@@ -574,15 +625,23 @@ async fn the_time_of_an_entry_is_never_before_the_time_of_the_entry_in_front_of_
     let written: Vec<(u64, u64)> = [5_000u64, 3_000, 5_000, 7_000, 6_999]
         .into_iter()
         .map(|time_ms| {
-            let entry = harness.node.append_entry_seeded(
-                &mut lock(&account),
-                "user-1",
-                &app.keys.key_id(),
-                &app.keys.log_pk(),
-                time_ms,
-                &json!({"t": "grant_revoked"}),
-                &Secret::new([7; 32]),
-            );
+            let (entry, first) = {
+                let mut account = lock(&account);
+                let written = harness.node.append_entry_seeded(
+                    &mut account,
+                    "user-1",
+                    &app.keys.key_id(),
+                    &app.keys.log_pk(),
+                    time_ms,
+                    &json!({"t": "grant_revoked"}),
+                    &Secret::new([7; 32]),
+                );
+                drop(account);
+                written
+            };
+            if first {
+                harness.node.note_chain("user-1");
+            }
             let body = app.entry_body(&harness, &serde_json::to_value(entry).unwrap());
             (
                 body["seq"].as_u64().unwrap(),
