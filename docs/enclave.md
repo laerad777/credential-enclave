@@ -92,7 +92,7 @@ The crates and what they depend on, as their `Cargo.toml` files state it:
 | Crate | Output | Crates of this workspace | External crates |
 | --- | --- | --- | --- |
 | `credential-enclave-protocol` | Library `credential_enclave_protocol`, binary `vectors` | None | `base64` 0.22, `chacha20poly1305` 0.10, `ed25519-dalek` 2, `hkdf` 0.12, `hmac` 0.12, `hpke` 0.12, `ring` 0.17, `rustls-pki-types` 1, `rustls-webpki` 0.103, `serde` 1, `serde_json` 1, `sha1` 0.10, `sha2` 0.10, `x25519-dalek` 2, `zeroize` 1 |
-| `credential-enclave` | Binary `credential-enclave`: the node program | `credential-enclave-protocol` | `axum` 0.8, `base64`, `getrandom` 0.2, `hmac` 0.12, `hyper` 1, `hyper-util` 0.1, `memchr` 2, `rustls` 0.23, `serde`, `serde_json`, `sha2`, `tokio` 1, `tokio-rustls` 0.26, `url` 2, `webpki-roots` 0.26, `zeroize`, `zeroizing-alloc` 0.1. On Linux: `aws-nitro-enclaves-nsm-api` 0.5, `tokio-vsock` 0.7 |
+| `credential-enclave` | Binary `credential-enclave`: the node program | `credential-enclave-protocol` | `axum` 0.8, `base64`, `getrandom` 0.2, `hmac` 0.12, `hyper` 1, `hyper-util` 0.1, `memchr` 2, `rustls` 0.23, `serde`, `serde_json`, `sha2`, `tokio` 1, `tokio-rustls` 0.26, `url` 2, `webpki-roots` 0.26, `zeroize`, `zeroizing-alloc` 0.1. On Linux: `aws-nitro-enclaves-nsm-api` 0.5, `nix` 0.31, `tokio-vsock` 0.7 |
 | `credential-enclave-host` | Binary `credential-enclave-host`: the host program | None | `http-body-util` 0.1, `hyper` 1, `hyper-util` 0.1, `serde`, `serde_json`, `tokio` 1. On Linux: `tokio-vsock` 0.7 |
 | `credential-enclave-verify` | Binary `credential-enclave-verify`: the verification tool | `credential-enclave-protocol` | `getrandom` 0.2, `rustls` 0.23, `serde_json`, `ureq` 2.12, `webpki-roots` 0.26 |
 
@@ -215,8 +215,10 @@ struct ProviderCredentials { client_id: String, client_secret: Secret<String>, r
 struct Credentials { access_key_id: String, secret_access_key: Secret<String>, session_token: Secret<String>, expires_ms: u64 }   // of the log store
 ```
 
-- A node writes nothing to disk. Nodes share no state. The one exchange between nodes is the
-  delegation transfer (5.13). The witnessing of stage 2 is in section 10.
+- A node writes nothing to disk. On Linux it turns off the core dump of its process before it
+  does anything else (`PR_SET_DUMPABLE`), so a crash writes none either. Nodes share no state.
+  The one exchange between nodes is the delegation transfer (5.13). The witnessing of stage 2 is
+  in section 10.
 - A grant whose time has passed: every place that reads the state of an account (a call that uses
   a credential, a command, `status`) first checks `now >= not_after_ms`. When that is true, the
   node erases the user key and changes the state to `Expired { key_id, not_after_ms }`, and judges

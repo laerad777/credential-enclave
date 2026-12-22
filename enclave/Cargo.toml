@@ -43,6 +43,8 @@ futures-util = "0.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 aws-nitro-enclaves-nsm-api = "0.5"
+# prctl (src/main.rs). The crate is already part of the program as a dependency of tokio-vsock.
+nix = { version = "0.31", default-features = false, features = ["process"] }
 tokio-vsock = "0.7"
 
 [dev-dependencies]

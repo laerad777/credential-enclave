@@ -340,6 +340,7 @@ dependencies = [
  "hyper-util",
  "log",
  "memchr",
+ "nix",
  "rcgen",
  "rustls",
  "serde",
