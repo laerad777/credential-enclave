@@ -14,6 +14,8 @@ mod forward;
 mod log;
 mod log_store;
 mod mail;
+#[cfg(target_os = "linux")]
+mod memory;
 mod oauth;
 mod peer;
 mod records;
