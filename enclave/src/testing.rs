@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -60,6 +60,8 @@ pub struct TestPlatform {
     draws: Mutex<std::collections::VecDeque<Vec<u8>>>,
     /// The host and the port of every provider connection the node asked for.
     connections: Mutex<Vec<(String, u16)>>,
+    /// Where the next draw stops: it reports that it started, then waits until it may go on.
+    pause: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
 }
 
 impl TestPlatform {
@@ -79,6 +81,16 @@ impl TestPlatform {
             draws: Mutex::new(draws.iter().map(|draw| draw.to_vec()).collect()),
             ..TestPlatform::default()
         }
+    }
+
+    /// Stops the next draw of the random source. The receiver gets a value when the draw
+    /// started, and the draw goes on when the sender sends one or is dropped. A node draws the
+    /// seed of an entry inside the lock of the account, so this holds a real call there.
+    pub fn pause_next_draw(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (started, wait_for_start) = mpsc::channel();
+        let (go_on, wait_to_go_on) = mpsc::channel();
+        *lock(&self.pause) = Some((started, wait_to_go_on));
+        (wait_for_start, go_on)
     }
 
     /// Sends the connections to `host` to the stand-in at `address`.
@@ -118,6 +130,11 @@ impl Platform for TestPlatform {
     }
 
     fn fill_random(&self, out: &mut [u8]) -> Result<(), PlatformError> {
+        let pause = lock(&self.pause).take();
+        if let Some((started, wait_to_go_on)) = pause {
+            let _ = started.send(());
+            let _ = wait_to_go_on.recv();
+        }
         if let Some(draw) = lock(&self.draws).pop_front() {
             if draw.len() != out.len() {
                 return Err(PlatformError("a scripted draw has another length"));

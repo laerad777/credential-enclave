@@ -674,16 +674,14 @@ impl Node {
     }
 
     /// The accounts that have a chain, sorted by `user_id`.
+    ///
+    /// The account locks are taken after the lock of the map is free: a call that holds one
+    /// account does not stop the calls of the others. Each account is asked under its own
+    /// lock, so a call that is creating the first entry of a chain is waited for and its
+    /// account is listed.
     pub fn accounts_with_chain(&self) -> Vec<(String, Arc<Mutex<Account>>)> {
-        let mut accounts: Vec<(String, Arc<Mutex<Account>>)> = self
-            .accounts
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .filter(|(_, account)| lock(account).head.seq > 0)
-            .map(|(user_id, account)| (user_id.clone(), account.clone()))
-            .collect();
-        accounts.sort_by(|left, right| left.0.cmp(&right.0));
+        let mut accounts = self.accounts_after("");
+        accounts.retain(|(_, account)| lock(account).head.seq > 0);
         accounts
     }
 
