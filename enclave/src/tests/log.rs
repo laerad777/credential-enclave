@@ -4,6 +4,7 @@
 //! head.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use credential_enclave_protocol::app::verify_chain;
 use credential_enclave_protocol::encoding::Signed;
@@ -561,6 +562,55 @@ async fn close_ends_every_chain_with_a_final_head() {
         .await;
     assert_eq!(past, json!({"heads": [], "next": ""}));
     assert_eq!(harness.head_seq("alice"), 2);
+}
+
+/// A grant that passed the check of `closing` and holds the lock of its account while the
+/// shutdown starts. `close/heads` waits for it and hands out the final head of the chain it
+/// creates, and the wait does not reach the calls of other accounts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn final_heads_wait_for_a_grant_in_progress_and_stop_no_other_account() {
+    let provider = quiet_provider().await;
+    let harness = Arc::new(Harness::configured(&provider).await);
+    let alice = App::new("alice", 1);
+    let attested = alice.attest(&harness).await;
+    let envelope = alice.grant_envelope(&attested, harness.node.now_ms() + limits::GRANT_MAX_MS);
+
+    let (started, go_on) = harness.platform.pause_next_draw();
+    let grant = tokio::spawn({
+        let harness = harness.clone();
+        async move { alice.send(&harness, envelope).await }
+    });
+    tokio::task::spawn_blocking(move || started.recv().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(harness.post("/v1/close", json!({})).await.0, 200);
+    let heads = tokio::spawn({
+        let harness = harness.clone();
+        async move { harness.post("/v1/close/heads", json!({})).await }
+    });
+    // Time for the listing to reach the lock of the account.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // A new account takes the lock of the map for writing.
+    let other = tokio::task::spawn_blocking({
+        let node = harness.node.clone();
+        move || drop(node.account_or_create("bob"))
+    });
+    let other = tokio::time::timeout(Duration::from_secs(5), other).await;
+    drop(go_on);
+    assert!(other.is_ok(), "the listing holds the map while it waits");
+
+    let reply = grant.await.unwrap()["reply"].clone();
+    assert_eq!(harness.verified(purpose::REPLY, &reply)["ok"], true);
+    let (status, listed) = heads.await.unwrap();
+    assert_eq!(status, 200);
+    let heads = listed["heads"].as_array().unwrap();
+    assert_eq!(heads.len(), 1, "{listed}");
+    let head = harness.verified(purpose::HEAD, &heads[0]);
+    assert_eq!(
+        (&head["user_id"], &head["seq"]),
+        (&json!("alice"), &json!(1))
+    );
 }
 
 #[tokio::test]

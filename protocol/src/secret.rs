@@ -117,12 +117,16 @@ impl Wipe for serde_json::Value {
 /// let secret = Secret::new(vec![1u8, 2, 3]);
 /// let _ = secret.len();
 /// ```
-pub struct Secret<T: Wipe>(T);
+///
+/// The value lives in one heap block of its own. A move of the secret moves the pointer: the
+/// bytes of a key do not stay behind in the stack frames and structures it passed through,
+/// where the overwrite on drop would not reach them.
+pub struct Secret<T: Wipe>(Box<T>);
 
 impl<T: Wipe> Secret<T> {
     /// Takes a value into the secret domain.
     pub fn new(value: T) -> Secret<T> {
-        Secret(value)
+        Secret(Box::new(value))
     }
 
     /// The value. Every function of the node source that calls this is listed in
@@ -138,7 +142,7 @@ impl<const N: usize> Secret<[u8; N]> {
     pub fn try_from_fn<E>(
         fill: impl FnOnce(&mut [u8; N]) -> Result<(), E>,
     ) -> Result<Secret<[u8; N]>, E> {
-        let mut secret = Secret([0u8; N]);
+        let mut secret = Secret(Box::new([0u8; N]));
         fill(&mut secret.0)?;
         Ok(secret)
     }
@@ -148,7 +152,9 @@ impl<const N: usize> Secret<[u8; N]> {
 /// delegation transfer. Other secrets have no `Clone`.
 impl<const N: usize> Clone for Secret<[u8; N]> {
     fn clone(&self) -> Self {
-        Secret(self.0)
+        let mut copy = Secret(Box::new([0u8; N]));
+        copy.0.copy_from_slice(self.0.as_slice());
+        copy
     }
 }
 

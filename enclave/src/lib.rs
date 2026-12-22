@@ -11,6 +11,19 @@
 // is `diagnostic` in `main.rs`, which takes a fixed string.
 #![deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
 
+use std::alloc::System;
+
+use zeroizing_alloc::ZeroAlloc;
+
+/// The allocator of the program: it overwrites a block with zeros before it frees it.
+///
+/// The secret types of the protocol crate overwrite the one value they own. The copies that are
+/// not theirs end here: the buffers of the HTTP, TLS, JSON and IMAP libraries, a buffer that
+/// was left behind when it grew, a map value that was replaced, and the state of a call, from
+/// which a key was moved on.
+#[global_allocator]
+static ALLOCATOR: ZeroAlloc<System> = ZeroAlloc(System);
+
 pub mod api;
 pub mod attest;
 pub mod clock;

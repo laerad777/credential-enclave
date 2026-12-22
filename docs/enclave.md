@@ -92,7 +92,7 @@ The crates and what they depend on, as their `Cargo.toml` files state it:
 | Crate | Output | Crates of this workspace | External crates |
 | --- | --- | --- | --- |
 | `credential-enclave-protocol` | Library `credential_enclave_protocol`, binary `vectors` | None | `base64` 0.22, `chacha20poly1305` 0.10, `ed25519-dalek` 2, `hkdf` 0.12, `hmac` 0.12, `hpke` 0.12, `ring` 0.17, `rustls-pki-types` 1, `rustls-webpki` 0.103, `serde` 1, `serde_json` 1, `sha1` 0.10, `sha2` 0.10, `x25519-dalek` 2, `zeroize` 1 |
-| `credential-enclave` | Binary `credential-enclave`: the node program | `credential-enclave-protocol` | `axum` 0.8, `base64`, `getrandom` 0.2, `hmac` 0.12, `hyper` 1, `hyper-util` 0.1, `memchr` 2, `rustls` 0.23, `serde`, `serde_json`, `sha2`, `tokio` 1, `tokio-rustls` 0.26, `url` 2, `webpki-roots` 0.26, `zeroize`. On Linux: `aws-nitro-enclaves-nsm-api` 0.5, `tokio-vsock` 0.7 |
+| `credential-enclave` | Binary `credential-enclave`: the node program | `credential-enclave-protocol` | `axum` 0.8, `base64`, `getrandom` 0.2, `hmac` 0.12, `hyper` 1, `hyper-util` 0.1, `memchr` 2, `rustls` 0.23, `serde`, `serde_json`, `sha2`, `tokio` 1, `tokio-rustls` 0.26, `url` 2, `webpki-roots` 0.26, `zeroize`, `zeroizing-alloc` 0.1. On Linux: `aws-nitro-enclaves-nsm-api` 0.5, `nix` 0.31, `tokio-vsock` 0.7 |
 | `credential-enclave-host` | Binary `credential-enclave-host`: the host program | None | `http-body-util` 0.1, `hyper` 1, `hyper-util` 0.1, `serde`, `serde_json`, `tokio` 1. On Linux: `tokio-vsock` 0.7 |
 | `credential-enclave-verify` | Binary `credential-enclave-verify`: the verification tool | `credential-enclave-protocol` | `getrandom` 0.2, `rustls` 0.23, `serde_json`, `ureq` 2.12, `webpki-roots` 0.26 |
 
@@ -215,8 +215,10 @@ struct ProviderCredentials { client_id: String, client_secret: Secret<String>, r
 struct Credentials { access_key_id: String, secret_access_key: Secret<String>, session_token: Secret<String>, expires_ms: u64 }   // of the log store
 ```
 
-- A node writes nothing to disk. Nodes share no state. The one exchange between nodes is the
-  delegation transfer (5.13). The witnessing of stage 2 is in section 10.
+- A node writes nothing to disk. On Linux it turns off the core dump of its process before it
+  does anything else (`PR_SET_DUMPABLE`), so a crash writes none either. Nodes share no state.
+  The one exchange between nodes is the delegation transfer (5.13). The witnessing of stage 2 is
+  in section 10.
 - A grant whose time has passed: every place that reads the state of an account (a call that uses
   a credential, a command, `status`) first checks `now >= not_after_ms`. When that is true, the
   node erases the user key and changes the state to `Expired { key_id, not_after_ms }`, and judges
@@ -243,7 +245,11 @@ struct Credentials { access_key_id: String, secret_access_key: Secret<String>, s
   whose time has passed is not returned.
 - `user_key`, the opened plaintext of a record, `code_verifier`, `client_secret`, and the
   `secret_access_key` and the `session_token` of the log store are values of the secret types of
-  `protocol/src/secret.rs`: their memory is overwritten with zeros when they are dropped.
+  `protocol/src/secret.rs`: their memory is overwritten with zeros when they are dropped. Each
+  value has a heap block of its own, so a move of a key leaves no copy of it on a stack. The
+  other copies of a secret (the buffers of the HTTP, TLS and JSON libraries, a buffer that grew,
+  the state of a call that ended) are overwritten by the allocator of the program, which writes
+  zeros over every block of heap memory before it frees it (`enclave/src/lib.rs`).
 - The creation of an entry and the update of the head of one account happen inside the lock of
   that account (the chain of one account does not fork). A provider call and a write to the log
   store run outside the lock.
@@ -1193,6 +1199,7 @@ place of every provider (`enclave/src/testing.rs`).
 | OAuth | `enclave/src/tests/oauth.rs`, the unit tests of `enclave/src/oauth.rs` | Against the provider stand-in: exchange, refresh, the merge of a reconnect, the nested token place of slack and its `ok: false`, the public fields and the containment check, the closed vocabulary of `provider_error`, the kept response of a repeated refresh, a record of kind `oauth_imported` |
 | forward | `enclave/src/tests/forward.rs`, the unit tests of `enclave/src/provider_response.rs` and `enclave/src/egress.rs` | Header removal, the refusal of a header that overrides the method and of the batch address of Microsoft Graph, the injected credential, the entry of a GET request with a body, the whole path and the whole query in the entry of the longest address, redirects that are not followed, chunked responses, the body limit, the time limit, a response that reflects the credential (as it is, under percent escapes of up to three layers, in base64 and in hexadecimal) |
 | Delegation transfer | `enclave/src/tests/peer.rs` | The round trip of export and import between two nodes of the local platform, paging, the exclusion of expired grants and of accounts that revoked, a grant of another `sign_pk` is not replaced, the refusal of a changed envelope and of an envelope for another node, the entries `grant_transferred_out` and `grant_transferred_in`, a repeated export to the same peer without a new entry, the limit of 64 peers per grant, an export with an endorsement that does not hold (it hands nothing over and leaves no entry, also for a peer the call without an endorsement accepts) |
+| Freed memory | `enclave/src/tests/memory.rs` | On Linux: after an exchange ended, the writable memory of the process holds neither token of the response, and after a revoke it holds no copy of the user key |
 | Call surface | `enclave/src/tests/surface.rs` | `health`, the operator configuration, attestation and its challenge statement, the failure bodies, HTTP/1.1 over a real connection, and that the calls of the router are the calls of the table in section 4 of egress-policy.md |
 | Egress policy | `enclave/src/tests/canary.rs` | The canary test of egress-policy.md: every secret carries a distinct marker, the provider stand-in breaks its contract on purpose (reflected credentials, tokens in public fields, content and transfer codings, cookies, redirects), every call of the router is made in a success and in a failure, no marker appears in a response in any of the searched encodings, and a credential reaches only the addresses of its own provider. The one exception is the requested field of a successful `release`. Both nodes of the walk have a log store: no write to it carries a secret of the account, and of the credentials for it the session token reaches the log store alone and the secret access key no request |
 | Host program | The unit tests of `host/src/` | The relays, the allow list of the egress relay with the host of the log store, the operator configuration with the log store of the environment, the status surface and the shutdown call, against a stand-in for the node over in-memory pipes |

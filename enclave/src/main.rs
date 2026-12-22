@@ -107,7 +107,25 @@ fn diagnostic(text: &'static str) {
     eprintln!("credential-enclave: {text}");
 }
 
+/// Makes the process one the kernel writes no core dump of, and whose memory no other process
+/// of the same user reads. A panic of the release build aborts the process, and the dump of a
+/// local node would put the keys and tokens in use on the disk of its machine.
+#[cfg(target_os = "linux")]
+fn keep_memory_private() -> Result<(), PlatformError> {
+    nix::sys::prctl::set_dumpable(false)
+        .map_err(|_| PlatformError("cannot turn off the core dump of the process"))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn keep_memory_private() -> Result<(), PlatformError> {
+    Ok(())
+}
+
 fn main() -> ExitCode {
+    if let Err(PlatformError(reason)) = keep_memory_private() {
+        diagnostic(reason);
+        return ExitCode::FAILURE;
+    }
     let Some(platform_name) = platform_argument(std::env::args().skip(1)) else {
         diagnostic(USAGE);
         return ExitCode::from(2);
